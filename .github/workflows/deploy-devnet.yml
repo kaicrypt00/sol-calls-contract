@@ -29,13 +29,17 @@ jobs:
           sh -c "$(curl -sSfL https://release.anza.xyz/v4.1.2/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
-      - name: Install AVM and Anchor 1.2.1
+      - name: Install Anchor 1.2.1 CLI (verified release binary)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          cargo install --git https://github.com/otter-sec/anchor avm --force
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$PATH"
-          avm install 1.2.1
-          avm use 1.2.1
+          mkdir -p "$HOME/.local/bin"
+          curl -fsSL -o /tmp/anchor https://github.com/otter-sec/anchor/releases/download/v1.2.1/anchor-1.2.1-x86_64-unknown-linux-gnu
+          gh attestation verify /tmp/anchor --owner otter-sec
+          chmod +x /tmp/anchor
+          mv /tmp/anchor "$HOME/.local/bin/anchor"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/anchor" --version
 
       - name: Generate program keypair, sync ID, and build (sBPFv3)
         env:
@@ -68,7 +72,7 @@ jobs:
           solana program show "$PROGRAM_ID" --url "$SOLANA_RPC_URL"
           echo "Program ID: $PROGRAM_ID" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload IDL and Program ID (never keypairs)
+      - name: Upload IDL (never keypairs)
         uses: actions/upload-artifact@v4
         with:
           name: sol-calls-devnet-deploy
