@@ -1,0 +1,1 @@
+# s0l-calls-contract-deply
