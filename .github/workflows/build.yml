@@ -1,0 +1,52 @@
+name: Build Sol Calls Program
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Solana CLI (Agave v4.1.2)
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.1.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+
+      - name: Install AVM and Anchor 1.2.1
+        run: |
+          cargo install --git https://github.com/otter-sec/anchor avm --force
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          avm install 1.2.1
+          avm use 1.2.1
+          anchor --version
+
+      - name: Generate ephemeral build keypair and sync Program ID
+        run: |
+          mkdir -p target/deploy
+          solana-keygen new --no-bip39-passphrase --silent --outfile target/deploy/sol_calls-keypair.json
+          anchor keys sync
+
+      - name: Build program (sBPFv3)
+        env:
+          NO_DNA: "1"
+        run: |
+          anchor build --arch v3
+          readelf -h target/deploy/sol_calls.so | grep Flags
+
+      - name: Upload compiled binary and IDL
+        uses: actions/upload-artifact@v4
+        with:
+          name: sol-calls-build
+          path: |
+            target/deploy/sol_calls.so
+            target/idl/sol_calls.json

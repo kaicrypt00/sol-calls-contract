@@ -1,0 +1,17 @@
+[package]
+name = "sol-calls"
+version = "1.0.0"
+description = "Sol Calls v1.0 — Decentralized Prediction Protocol on Solana"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+name = "sol_calls"
+
+[features]
+default = []
+idl-build = ["anchor-lang/idl-build", "anchor-spl/idl-build"]
+
+[dependencies]
+anchor-lang = { version = "1.2.1", features = ["init-if-needed"] }
+anchor-spl = "1.2.1"

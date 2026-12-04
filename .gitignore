@@ -1,0 +1,10 @@
+target/
+.anchor/
+node_modules/
+test-ledger/
+.env
+.env.*
+*.so
+*keypair*.json
+wallet*.json
+id.json
