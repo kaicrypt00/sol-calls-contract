@@ -9,8 +9,7 @@ pub mod state;
 pub use instructions::*;
 pub use state::*;
 
-// Placeholder ID; Solana Playground / `anchor keys sync` sets the deployed program ID on build.
-declare_id!("11111111111111111111111111111111");
+declare_id!("o287gUCYmFxrRtaroEqoj2iEg9ZLJHKqfbtU6WSuRWS");
 
 /// Sol Calls v1.0 — Decentralized Prediction Protocol on Solana.
 ///

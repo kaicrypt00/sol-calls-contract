@@ -6,7 +6,7 @@ seeds = false
 skip-lint = false
 
 [programs.devnet]
-sol_calls = "11111111111111111111111111111111"
+sol_calls = "o287gUCYmFxrRtaroEqoj2iEg9ZLJHKqfbtU6WSuRWS"
 
 [programs.localnet]
 sol_calls = "11111111111111111111111111111111"
