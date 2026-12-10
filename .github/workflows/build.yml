@@ -16,40 +16,41 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Cache solana-verify binary
+        id: cache-verify
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/solana-verify
+          key: solana-verify-0.6.1-${{ runner.os }}
+
+      - name: Install solana-verify (0.6.1)
+        if: steps.cache-verify.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+          cargo install solana-verify --version 0.6.1 --locked
+
       - name: Install Solana CLI (Agave v4.1.2)
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/v4.1.2/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
-      - name: Install Anchor 1.2.1 CLI (verified release binary)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Deterministic build (solana-verify sBPFv3)
         run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL -o /tmp/anchor https://github.com/otter-sec/anchor/releases/download/v1.2.1/anchor-1.2.1-x86_64-unknown-linux-gnu
-          gh attestation verify /tmp/anchor --owner otter-sec
-          chmod +x /tmp/anchor
-          mv /tmp/anchor "$HOME/.local/bin/anchor"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/anchor" --version
-
-      - name: Generate ephemeral build keypair and sync Program ID
-        run: |
-          mkdir -p target/deploy
-          solana-keygen new --no-bip39-passphrase --silent --outfile target/deploy/sol_calls-keypair.json
-          anchor keys sync
-
-      - name: Build program (sBPFv3)
-        env:
-          NO_DNA: "1"
-        run: |
-          anchor build --arch v3
+          if [ ! -f Cargo.lock ]; then
+            docker run --rm -v "$PWD:/workdir" -w /workdir solanafoundation/solana-verifiable-build:4.1.2 cargo generate-lockfile
+          fi
+          solana-verify build --arch v3 --library-name sol_calls
           readelf -h target/deploy/sol_calls.so | grep Flags
+          grep -qa "SECURITY.TXT" target/deploy/sol_calls.so
+          EXEC_HASH=$(solana-verify get-executable-hash target/deploy/sol_calls.so)
+          echo "Executable hash: $EXEC_HASH"
+          echo "Executable hash: \`$EXEC_HASH\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Upload compiled binary and IDL
+      - name: Upload compiled binary and Cargo.lock
         uses: actions/upload-artifact@v4
         with:
           name: sol-calls-build
           path: |
             target/deploy/sol_calls.so
-            target/idl/sol_calls.json
+            Cargo.lock

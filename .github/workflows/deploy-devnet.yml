@@ -1,10 +1,14 @@
-name: Deploy Sol Calls to Devnet
+name: Upgrade and Verify Sol Calls on Devnet
 
 on:
   workflow_dispatch:
 
+env:
+  PROGRAM_ID: o287gUCYmFxrRtaroEqoj2iEg9ZLJHKqfbtU6WSuRWS
+  REPO_URL: https://github.com/kaicrypt00/sol-calls-contract
+
 jobs:
-  deploy-devnet:
+  upgrade-and-verify:
     runs-on: ubuntu-24.04
 
     steps:
@@ -21,39 +25,80 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Cargo.lock is committed
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            echo "Cargo.lock must be committed before running verified upgrade."
+            exit 1
+          fi
+
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache solana-verify binary
+        id: cache-verify
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/solana-verify
+          key: solana-verify-0.6.1-${{ runner.os }}
+
+      - name: Install solana-verify (0.6.1)
+        if: steps.cache-verify.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev
+          cargo install solana-verify --version 0.6.1 --locked
 
       - name: Install Solana CLI (Agave v4.1.2)
         run: |
           sh -c "$(curl -sSfL https://release.anza.xyz/v4.1.2/install)"
           echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
 
-      - name: Install Anchor 1.2.1 CLI (verified release binary)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build deterministically with solana-verify
         run: |
-          mkdir -p "$HOME/.local/bin"
-          curl -fsSL -o /tmp/anchor https://github.com/otter-sec/anchor/releases/download/v1.2.1/anchor-1.2.1-x86_64-unknown-linux-gnu
-          gh attestation verify /tmp/anchor --owner otter-sec
-          chmod +x /tmp/anchor
-          mv /tmp/anchor "$HOME/.local/bin/anchor"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          "$HOME/.local/bin/anchor" --version
-
-      - name: Generate program keypair, sync ID, and build (sBPFv3)
-        env:
-          NO_DNA: "1"
-        run: |
-          mkdir -p target/deploy
-          solana-keygen new --no-bip39-passphrase --silent --outfile target/deploy/sol_calls-keypair.json
-          PROGRAM_ID=$(solana-keygen pubkey target/deploy/sol_calls-keypair.json)
-          echo "PROGRAM_ID=$PROGRAM_ID" >> "$GITHUB_ENV"
-          anchor keys sync
-          anchor build --arch v3
+          solana-verify build --arch v3 --library-name sol_calls
           readelf -h target/deploy/sol_calls.so | grep Flags
+          grep -a "SECURITY.TXT" target/deploy/sol_calls.so
+          EXEC_HASH=$(solana-verify get-executable-hash target/deploy/sol_calls.so)
+          echo "EXEC_HASH=$EXEC_HASH" >> "$GITHUB_ENV"
+          echo "Executable hash: $EXEC_HASH"
 
-      - name: Deploy to Solana Devnet
+      - name: Upgrade existing Devnet program in place
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
+          SOLANA_DEPLOYER_KEYPAIR: ${{ secrets.SOLANA_DEPLOYER_KEYPAIR }}
+        run: |
+          DEPLOYER_KEY=$(mktemp)
+          trap 'rm -f "$DEPLOYER_KEY"' EXIT
+          printf '%s' "$SOLANA_DEPLOYER_KEYPAIR" > "$DEPLOYER_KEY"
+          UPLOADER=$(solana-keygen pubkey "$DEPLOYER_KEY")
+          echo "UPLOADER=$UPLOADER" >> "$GITHUB_ENV"
+          solana config set --url "$SOLANA_RPC_URL" --keypair "$DEPLOYER_KEY"
+          solana balance
+          solana program deploy target/deploy/sol_calls.so \
+            --program-id "$PROGRAM_ID" \
+            --upgrade-authority "$DEPLOYER_KEY" \
+            --keypair "$DEPLOYER_KEY" \
+            --url "$SOLANA_RPC_URL" \
+            --with-compute-unit-price 5000 \
+            --use-rpc
+          solana program show "$PROGRAM_ID" --url "$SOLANA_RPC_URL"
+
+      - name: Confirm program hash matches executable hash
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
+        run: |
+          sleep 6
+          ONCHAIN_HASH=$(solana-verify get-program-hash -u "$SOLANA_RPC_URL" "$PROGRAM_ID")
+          echo "ONCHAIN_HASH=$ONCHAIN_HASH" >> "$GITHUB_ENV"
+          echo "On-chain program hash: $ONCHAIN_HASH"
+          echo "Local executable hash: $EXEC_HASH"
+          if [ "$ONCHAIN_HASH" != "$EXEC_HASH" ]; then
+            echo "ERROR: On-chain hash does not match local executable hash!"
+            exit 1
+          fi
+
+      - name: Write verification PDA on-chain (verify-from-repo)
         env:
           SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
           SOLANA_DEPLOYER_KEYPAIR: ${{ secrets.SOLANA_DEPLOYER_KEYPAIR }}
@@ -62,19 +107,40 @@ jobs:
           trap 'rm -f "$DEPLOYER_KEY"' EXIT
           printf '%s' "$SOLANA_DEPLOYER_KEYPAIR" > "$DEPLOYER_KEY"
           solana config set --url "$SOLANA_RPC_URL" --keypair "$DEPLOYER_KEY"
-          solana balance
-          solana program deploy target/deploy/sol_calls.so \
-            --program-id target/deploy/sol_calls-keypair.json \
+          solana-verify verify-from-repo -u "$SOLANA_RPC_URL" \
+            --program-id "$PROGRAM_ID" \
+            "$REPO_URL" \
+            --commit-hash "$GITHUB_SHA" \
+            --library-name sol_calls \
+            --arch v3 \
             --keypair "$DEPLOYER_KEY" \
-            --url "$SOLANA_RPC_URL" \
-            --with-compute-unit-price 5000 \
-            --use-rpc
-          solana program show "$PROGRAM_ID" --url "$SOLANA_RPC_URL"
-          echo "Program ID: $PROGRAM_ID" >> "$GITHUB_STEP_SUMMARY"
+            -y
 
-      - name: Upload IDL (never keypairs)
+      - name: Submit remote verification job to OtterSec (Devnet)
+        env:
+          SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
+        run: |
+          solana-verify remote submit-job -u "$SOLANA_RPC_URL" \
+            --program-id "$PROGRAM_ID" \
+            --uploader "$UPLOADER" | tee submit_output.txt
+          echo "=== OtterSec Devnet Status ==="
+          sleep 5
+          curl -fsSL "https://verify-devnet.osec.io/status/$PROGRAM_ID" || true
+          {
+            echo "## Devnet Upgrade & OtterSec Verification"
+            echo "- **Program ID:** \`$PROGRAM_ID\`"
+            echo "- **Commit:** \`$GITHUB_SHA\`"
+            echo "- **Uploader:** \`$UPLOADER\`"
+            echo "- **Executable Hash:** \`$EXEC_HASH\`"
+            echo "- **On-Chain Hash:** \`$ONCHAIN_HASH\`"
+            echo '```'
+            cat submit_output.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload verified build binary
         uses: actions/upload-artifact@v4
         with:
-          name: sol-calls-devnet-deploy
+          name: sol-calls-devnet-verified
           path: |
-            target/idl/sol_calls.json
+            target/deploy/sol_calls.so

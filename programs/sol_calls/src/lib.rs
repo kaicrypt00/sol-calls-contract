@@ -1,4 +1,5 @@
 use anchor_lang::prelude::*;
+use solana_security_txt::security_txt;
 
 pub mod constants;
 pub mod errors;
@@ -10,6 +11,16 @@ pub use instructions::*;
 pub use state::*;
 
 declare_id!("o287gUCYmFxrRtaroEqoj2iEg9ZLJHKqfbtU6WSuRWS");
+
+#[cfg(not(feature = "no-entrypoint"))]
+security_txt! {
+    name: "Sol Calls",
+    project_url: "https://sol-calls.vercel.app",
+    contacts: "email:solcalls02@gmail.com,link:https://github.com/kaicrypt00/sol-calls-contract",
+    policy: "https://github.com/kaicrypt00/sol-calls-contract/blob/main/SECURITY.md",
+    preferred_languages: "en",
+    source_code: "https://github.com/kaicrypt00/sol-calls-contract"
+}
 
 /// Sol Calls v1.0 — Decentralized Prediction Protocol on Solana.
 ///
