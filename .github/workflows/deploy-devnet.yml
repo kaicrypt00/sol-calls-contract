@@ -6,6 +6,7 @@ on:
 env:
   PROGRAM_ID: o287gUCYmFxrRtaroEqoj2iEg9ZLJHKqfbtU6WSuRWS
   REPO_URL: https://github.com/kaicrypt00/sol-calls-contract
+  BASE_IMAGE: solanafoundation/solana-verifiable-build@sha256:2e0b78f44ee76612e9260c7c988570c5e14de6fbd93e0ab07115ec7054473b4f
 
 jobs:
   upgrade-and-verify:
@@ -56,9 +57,9 @@ jobs:
 
       - name: Build deterministically with solana-verify
         run: |
-          solana-verify build --arch v3 --library-name sol_calls
+          solana-verify build --arch v3 --library-name sol_calls --base-image "$BASE_IMAGE"
           readelf -h target/deploy/sol_calls.so | grep Flags
-          grep -a "SECURITY.TXT" target/deploy/sol_calls.so
+          grep -qa "SECURITY.TXT" target/deploy/sol_calls.so
           EXEC_HASH=$(solana-verify get-executable-hash target/deploy/sol_calls.so)
           echo "EXEC_HASH=$EXEC_HASH" >> "$GITHUB_ENV"
           echo "Executable hash: $EXEC_HASH"
@@ -75,13 +76,18 @@ jobs:
           echo "UPLOADER=$UPLOADER" >> "$GITHUB_ENV"
           solana config set --url "$SOLANA_RPC_URL" --keypair "$DEPLOYER_KEY"
           solana balance
-          solana program deploy target/deploy/sol_calls.so \
-            --program-id "$PROGRAM_ID" \
-            --upgrade-authority "$DEPLOYER_KEY" \
-            --keypair "$DEPLOYER_KEY" \
-            --url "$SOLANA_RPC_URL" \
-            --with-compute-unit-price 5000 \
-            --use-rpc
+          CURRENT_HASH=$(solana-verify get-program-hash -u "$SOLANA_RPC_URL" "$PROGRAM_ID" || true)
+          if [ "$CURRENT_HASH" = "$EXEC_HASH" ]; then
+            echo "On-chain hash already matches executable hash ($EXEC_HASH); skipping redundant upgrade."
+          else
+            solana program deploy target/deploy/sol_calls.so \
+              --program-id "$PROGRAM_ID" \
+              --upgrade-authority "$DEPLOYER_KEY" \
+              --keypair "$DEPLOYER_KEY" \
+              --url "$SOLANA_RPC_URL" \
+              --with-compute-unit-price 5000 \
+              --use-rpc
+          fi
           solana program show "$PROGRAM_ID" --url "$SOLANA_RPC_URL"
 
       - name: Confirm program hash matches executable hash
@@ -112,6 +118,7 @@ jobs:
             "$REPO_URL" \
             --commit-hash "$GITHUB_SHA" \
             --library-name sol_calls \
+            --base-image "$BASE_IMAGE" \
             --arch v3 \
             --keypair "$DEPLOYER_KEY" \
             -y
@@ -120,6 +127,7 @@ jobs:
         env:
           SOLANA_RPC_URL: ${{ secrets.SOLANA_RPC_URL }}
         run: |
+          set -o pipefail
           solana-verify remote submit-job -u "$SOLANA_RPC_URL" \
             --program-id "$PROGRAM_ID" \
             --uploader "$UPLOADER" | tee submit_output.txt
