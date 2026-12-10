@@ -1,1 +1,1 @@
-# s0l-calls-contract
+# sol-calls-contract
